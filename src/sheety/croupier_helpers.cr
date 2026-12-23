@@ -97,6 +97,15 @@ module Sheety
         else
           result.to_s
         end
+      when Float64
+        # Same normalization as BigFloat: many functions return Float64
+        # (Math.sqrt, FIND's positions, ...), and Excel shows 2, not 2.0.
+        big = BigFloat.new(result)
+        if big.finite? && big == big.floor
+          big.to_big_i.to_s
+        else
+          result.to_s
+        end
       when String
         result
       when Bool

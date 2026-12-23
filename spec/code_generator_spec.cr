@@ -559,8 +559,10 @@ describe Sheety::Functions do
     it "FLOOR rounds down to nearest multiple" do
       result = Sheety::Functions.floor(3.7, 2.0)
       result.should eq(2.0)
+      # Excel FLOOR rounds negative numbers toward zero when the
+      # significance is positive: FLOOR(-2.5, 2) is -2, not -4.
       result = Sheety::Functions.floor(-3.7, 2.0)
-      result.should eq(-4.0)
+      result.should eq(-2.0)
     end
 
     it "ROUNDUP rounds away from zero" do
@@ -623,7 +625,7 @@ describe Sheety::Functions do
 
     it "VALUE converts text to number" do
       result = Sheety::Functions.value_func("123.45")
-      result.should eq(123.45)
+      format_result(result).should eq("123.45")
     end
 
     it "PROPER capitalizes words" do

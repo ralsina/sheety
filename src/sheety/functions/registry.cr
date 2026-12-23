@@ -204,7 +204,9 @@ module Sheety
       big == big.floor ? big.to_big_i.to_s : big.to_s
     end
 
-    # Helper to convert cell value to BigFloat
+    # Helper to convert cell value to BigFloat. A blank cell fetches as ""
+    # and Excel coerces blanks to 0 in numeric contexts (=A1+1 with blank
+    # A1 is 1, ABS(blank) is 0), so "" becomes zero here.
     def self.to_float(value : CellValue) : BigFloat?
       case value
       when BigFloat
@@ -212,6 +214,7 @@ module Sheety
       when Float64
         BigFloat.new(value)
       when String
+        return zero_num if value.empty?
         begin
           BigFloat.new(value)
         rescue
@@ -219,6 +222,20 @@ module Sheety
         end
       when Bool
         value ? BigFloat.new(1.0, precision: DEFAULT_PRECISION) : BigFloat.new(0.0, precision: DEFAULT_PRECISION)
+      end
+    end
+
+    private def self.zero_num
+      BigFloat.new(0.0, precision: DEFAULT_PRECISION)
+    end
+
+    # Excel shows a blank result cell (fetched as "") as 0 through the
+    # lookup functions: =VLOOKUP(...) over an empty cell displays 0.
+    private def self.blank_as_zero(value : CellValue) : CellValue
+      if value.is_a?(String) && value.empty?
+        zero_num
+      else
+        value
       end
     end
 
@@ -463,7 +480,9 @@ module Sheety
       numbers.max
     end
 
-    # COUNT: Generic version that handles mixed types
+    # COUNT: Generic version that handles mixed types. Excel COUNT counts
+    # numbers only: a blank cell (fetched as "") is not counted, even
+    # though it coerces to 0 in arithmetic.
     private def self.count_impl(*args : CellValue | Array(CellValue)) : BigFloat
       count = 0
       args.each do |arg|
@@ -471,9 +490,10 @@ module Sheety
         when Array
           count += extract_numbers(arg).size
         else
-          if to_float(arg)
-            count += 1
+          if arg.is_a?(String) && arg.empty?
+            next
           end
+          count += 1 if to_float(arg)
         end
       end
       count.to_f
@@ -502,9 +522,12 @@ module Sheety
     # halves away from zero (ROUND(2.5,0)=3, ROUND(-2.5,0)=-3); Crystal's
     # built-in round is half-to-even, hence the explicit helper.
     def self.round(value : CellValue, digits : CellValue = 0.0) : CellValue
+      if error = first_error([value, digits])
+        return error
+      end
       num = to_float(value)
       d = to_float(digits) || BigFloat.new(0)
-      return value if num.nil?
+      return Sheety::Functions.value if num.nil?
       excel_round(num, d.to_i)
     end
 
@@ -526,17 +549,23 @@ module Sheety
 
     # ABS: Returns the absolute value of a number
     def self.abs(value : CellValue) : CellValue
+      if error = first_error([value])
+        return error
+      end
       num = to_float(value)
-      return value if num.nil?
+      return Sheety::Functions.value if num.nil?
       num.abs
     end
 
     # POWER: Returns the result of a number raised to a power
     def self.power(base : CellValue, exponent : CellValue) : CellValue
+      if error = first_error([base, exponent])
+        return error
+      end
       b = to_float(base)
       e = to_float(exponent)
-      return base if b.nil?
-      return exponent if e.nil?
+      return Sheety::Functions.value if b.nil?
+      return Sheety::Functions.value if e.nil?
 
       # For integer exponents, use BigFloat's ** operator
       if e == e.to_i
@@ -549,8 +578,11 @@ module Sheety
 
     # SQRT: Returns the square root of a number
     def self.sqrt(value : CellValue) : CellValue
+      if error = first_error([value])
+        return error
+      end
       num = to_float(value)
-      return value if num.nil?
+      return Sheety::Functions.value if num.nil?
       # Local `num` shadows the #NUM! helper, hence the explicit receiver.
       return Sheety::Functions.num if num < 0
       Math.sqrt(num)
@@ -558,6 +590,9 @@ module Sheety
 
     # MOD: Returns the remainder after division
     def self.mod(number : CellValue, divisor : CellValue) : CellValue
+      if error = first_error([number, divisor])
+        return error
+      end
       n = to_float(number)
       d = to_float(divisor)
       return value if n.nil? || d.nil?
@@ -567,8 +602,11 @@ module Sheety
 
     # INT: Rounds a number down to the nearest integer
     def self.int(value : CellValue) : CellValue
+      if error = first_error([value])
+        return error
+      end
       num = to_float(value)
-      return value if num.nil?
+      return Sheety::Functions.value if num.nil?
       num.floor.to_f
     end
 
@@ -750,12 +788,13 @@ module Sheety
       to_string(text).downcase
     end
 
-    # TRIM: Removes spaces from text except for single spaces between words
+    # TRIM: Removes spaces (char 32 only — Excel leaves tabs and newlines
+    # alone) except for single spaces between words
     def self.trim(text : CellValue) : CellValue
       if error = first_error([text])
         return error
       end
-      to_string(text).gsub(/\s+/, " ").strip
+      to_string(text).gsub(/ +/, " ").strip(" ")
     end
 
     # Comparison functions
@@ -837,6 +876,13 @@ module Sheety
 
       left_num = to_float(left) unless left.is_a?(String)
       right_num = to_float(right) unless right.is_a?(String)
+      # A blank (fetched as "") equals 0 like Excel, but stays below text.
+      if left.is_a?(String) && left.empty? && right_num
+        return zero_num <=> right_num
+      end
+      if right.is_a?(String) && right.empty? && left_num
+        return left_num <=> zero_num
+      end
       return left_num <=> right_num if left_num && right_num
 
       case {left, right}
@@ -930,26 +976,39 @@ module Sheety
 
     # Additional math functions
 
-    # CEILING: Rounds number up to nearest multiple of significance
+    # CEILING: Rounds number up to nearest multiple of significance,
+    # Excel-legacy rules: zero significance gives 0, a positive number
+    # with negative significance is #NUM!, and negative numbers round
+    # away from zero with negative significance (CEILING(-2.5,-2)=-4) but
+    # toward zero with positive significance (CEILING(-2.5,2)=-2).
     def self.ceiling(number : CellValue, significance : CellValue = 1.0) : CellValue
       num = to_float(number)
-      sig = to_float(significance) || 1.0
-      return number if num.nil?
-      return div0 if sig == 0
-      return num if sig < 0
+      sig = to_float(significance)
+      return value if num.nil? || sig.nil?
+      return zero_num if sig == 0
+      return value if num > 0 && sig < 0
 
       (num / sig).ceil * sig
     end
 
-    # FLOOR: Rounds number down to nearest multiple of significance
+    # FLOOR: Rounds number down to nearest multiple of significance,
+    # Excel-legacy rules: zero significance is #DIV/0!, a positive number
+    # with negative significance is #NUM!, and negative numbers round
+    # toward zero with positive significance (FLOOR(-2.5,2)=-2) but away
+    # with negative (FLOOR(-2.5,-2)=-4).
     def self.floor(number : CellValue, significance : CellValue = 1.0) : CellValue
       num = to_float(number)
-      sig = to_float(significance) || 1.0
-      return number if num.nil?
+      sig = to_float(significance)
+      return value if num.nil? || sig.nil?
       return div0 if sig == 0
-      return num if sig < 0
+      return value if num > 0 && sig < 0
 
-      (num / sig).floor.to_f * sig
+      if num < 0 && sig > 0
+        # Toward zero: standard floor would overshoot past the multiple.
+        (num / sig).trunc.to_f * sig
+      else
+        (num / sig).floor.to_f * sig
+      end
     end
 
     # ROUNDUP: Rounds number up away from zero
@@ -989,7 +1048,7 @@ module Sheety
     def self.randbetween(bottom : CellValue, top : CellValue) : CellValue
       b = to_float(bottom)
       t = to_float(top)
-      return num if b.nil? || t.nil?
+      return Sheety::Functions.value if b.nil? || t.nil?
       return num if b > t
 
       ::Random.rand(b.to_i..t.to_i).to_f
@@ -1017,23 +1076,58 @@ module Sheety
       (pos + start.to_i).to_f
     end
 
-    # SEARCH: Returns position of one text string within another (case-insensitive).
+    # SEARCH: Returns position of one text string within another
+    # (case-insensitive). Unlike FIND, Excel SEARCH supports the wildcards
+    # * (any run) and ? (any single character), with ~ escaping them.
     # Same error contract as FIND.
     def self.search(find_text : CellValue, within_text : CellValue, start_num : CellValue = 1.0) : CellValue
       if error = first_error([find_text, within_text, start_num])
         return error
       end
-      find = to_string(find_text).downcase
-      within = to_string(within_text).downcase
+      find = to_string(find_text)
+      within = to_string(within_text)
       start = to_float(start_num) || 1.0
 
       return start.to_f if find.empty?
       return value if start < 1 || start > within.size
 
-      pos = within[(start.to_i - 1)..].index(find)
-      return value if pos.nil?
+      haystack = within[(start.to_i - 1)..].downcase
 
-      (pos + start.to_i).to_f
+      if find.includes?('*') || find.includes?('?')
+        pattern = wildcard_regex(find)
+        return value unless pattern
+        pos = haystack.index(pattern)
+        return value if pos.nil?
+        (pos + start.to_i).to_f
+      else
+        pos = haystack.index(find.downcase)
+        return value if pos.nil?
+        (pos + start.to_i).to_f
+      end
+    end
+
+    # Build a case-insensitive regex from an Excel wildcard pattern:
+    # * matches any run of characters, ? a single character, and ~ escapes
+    # the next wildcard character. Returns nil for a malformed pattern.
+    private def self.wildcard_regex(pattern : String) : Regex?
+      io = IO::Memory.new
+      escaped = false
+      pattern.each_char do |char|
+        if escaped
+          io << Regex.escape(char.downcase.to_s)
+          escaped = false
+        elsif char == '~'
+          escaped = true
+        elsif char == '*'
+          io << ".*"
+        elsif char == '?'
+          io << "."
+        else
+          io << Regex.escape(char.downcase.to_s)
+        end
+      end
+      return if escaped # dangling ~ escapes nothing
+      Regex.new(io.to_s, Regex::Options::IGNORE_CASE)
     end
 
     # SUBSTITUTE: Replaces existing text with new text
@@ -1089,19 +1183,34 @@ module Sheety
       end
     end
 
-    # VALUE: Converts text to number
+    # VALUE: Converts text to number. Excel parses the whole string (with
+    # optional thousands commas, exponent, and a trailing percent sign) and
+    # rejects anything with trailing garbage — unlike a lenient
+    # leading-number parse, where VALUE("5abc") would give 5.
     def self.value_func(text : CellValue) : CellValue
+      if error = first_error([text])
+        return error
+      end
       txt = to_string(text).strip
 
-      # Try to convert to float
+      number_part = txt.rchop("%")
+      is_percent = number_part.size != txt.size
+
+      unless number_part.matches?(/\A[+-]?(\d{1,3}(,\d{3})+|\d+)?(\.\d*)?([eE][+-]?\d+)?\z/) &&
+             number_part.matches?(/\A[+-]?(.*\d|\.?\d)\z/)
+        return value
+      end
+
       begin
-        txt.to_f
+        num = BigFloat.new(number_part.delete(','))
+        is_percent ? num / 100 : num
       rescue
         value
       end
     end
 
-    # PROPER: Capitalizes first letter of each word
+    # PROPER: Capitalizes the first letter of every word. Excel treats any
+    # non-letter as a word boundary, so "o'brien" becomes "O'Brien".
     def self.proper(text : CellValue) : CellValue
       if error = first_error([text])
         return error
@@ -1109,21 +1218,32 @@ module Sheety
       txt = to_string(text)
       return "" if txt.empty?
 
-      txt.split(' ').map do |word|
-        next word if word.empty?
-        word[0].upcase + word[1..].downcase
-      end.join(' ')
+      capitalize_next = true
+      txt.chars.map do |char|
+        result = if capitalize_next && char.letter?
+                   char.upcase
+                 else
+                   char.downcase
+                 end
+        capitalize_next = !char.letter?
+        result
+      end.join
     end
 
-    # CLEAN: Removes non-printable characters
+    # CLEAN: Removes non-printable characters. Excel removes all ASCII
+    # control characters 0-31, including tabs, newlines and carriage returns.
     def self.clean(text : CellValue) : CellValue
-      txt = to_string(text)
-      # Remove ASCII control characters (0-31, except 9, 10, 13)
-      txt.gsub(/[\x00-\x08\x0B\x0C\x0E-\x1F]/, "")
+      if error = first_error([text])
+        return error
+      end
+      to_string(text).gsub(/[\x00-\x1F]/, "")
     end
 
     # EXACT: Compares two text strings (case-sensitive)
     def self.exact(text1 : CellValue, text2 : CellValue) : CellValue
+      if error = first_error([text1, text2])
+        return error
+      end
       to_string(text1) == to_string(text2)
     end
 
@@ -1167,6 +1287,9 @@ module Sheety
 
     # YEAR: Extracts year from date serial number
     def self.year(serial_number : CellValue) : CellValue
+      if error = first_error([serial_number])
+        return error
+      end
       num = to_float(serial_number)
       return value if num.nil?
 
@@ -1177,6 +1300,9 @@ module Sheety
 
     # MONTH: Extracts month from date serial number
     def self.month(serial_number : CellValue) : CellValue
+      if error = first_error([serial_number])
+        return error
+      end
       num = to_float(serial_number)
       return value if num.nil?
 
@@ -1187,6 +1313,9 @@ module Sheety
 
     # DAY: Extracts day from date serial number
     def self.day(serial_number : CellValue) : CellValue
+      if error = first_error([serial_number])
+        return error
+      end
       num = to_float(serial_number)
       return value if num.nil?
 
@@ -1195,8 +1324,15 @@ module Sheety
       date.day.to_f
     end
 
-    # DATEDIF: Calculates difference between two dates
+    # DATEDIF: Calculates difference between two dates. The truncated
+    # units (YM, MD, YD) follow Excel's borrowing algorithms: YM adjusts
+    # for the day of month, MD borrows days from end's previous month
+    # (which Excel lets go negative), and YD anchors start's month/day in
+    # the year of end.
     def self.datedif(start_date : CellValue, end_date : CellValue, unit : CellValue) : CellValue
+      if error = first_error([start_date, end_date, unit])
+        return error
+      end
       start = to_float(start_date)
       end_d = to_float(end_date)
       u = to_string(unit)
@@ -1208,41 +1344,74 @@ module Sheety
 
       case u.upcase
       when "Y"
-        # Years
         years = end_epoch.year - start_epoch.year
         years -= 1 if end_epoch < TimeHelpers.add_years(start_epoch, years.to_i)
         years.to_f
       when "M"
-        # Months
         months = (end_epoch.year - start_epoch.year) * 12 + (end_epoch.month - start_epoch.month)
         months -= 1 if end_epoch < TimeHelpers.add_months(start_epoch, months.to_i)
         months.to_f
       when "D"
-        # Days; Excel returns #NUM! when the end precedes the start.
+        # Excel returns #NUM! when the end precedes the start.
         return num if end_d < start
         (end_d - start).to_f
       when "MD"
-        # Days ignoring months and years
+        # Days ignoring months and years: borrow from the month before
+        # end's when end's day hasn't reached start's day yet.
         day_diff = end_epoch.day - start_epoch.day
-        day_diff += 30 if day_diff < 0
+        if day_diff < 0
+          prev_month = TimeHelpers.add_months(Time.utc(end_epoch.year, end_epoch.month, 1), -1)
+          day_diff += utc_days_in_month(prev_month.year, prev_month.month)
+        end
         day_diff.to_f
       when "YM"
-        # Months ignoring years
+        # Months ignoring years, still accounting for the day of month.
         month_diff = end_epoch.month - start_epoch.month
-        month_diff += 12 if month_diff < 0
+        month_diff -= 1 if end_epoch.day < start_epoch.day
+        month_diff %= 12
         month_diff.to_f
       when "YD"
-        # Days ignoring years
-        days_diff = (end_epoch.day_of_year - start_epoch.day_of_year)
-        days_diff += 365 if days_diff < 0
-        days_diff.to_f
+        # Days ignoring years: anchor start's month/day in end's year.
+        anchor_day = Math.min(start_epoch.day, utc_days_in_month(end_epoch.year, start_epoch.month))
+        anchor = Time.utc(end_epoch.year, start_epoch.month, anchor_day)
+        if anchor > end_epoch
+          prev_year = end_epoch.year - 1
+          anchor_day = Math.min(start_epoch.day, utc_days_in_month(prev_year, start_epoch.month))
+          anchor = Time.utc(prev_year, start_epoch.month, anchor_day)
+        end
+        ((end_epoch - anchor).total_seconds.to_i64 // 86400).to_f
       else
         value
       end
     end
 
+    # DATE: Returns the Excel date serial for year/month/day. Out-of-range
+    # months roll over (DATE(2020,14,1) is Feb 2021) and day 0 is the last
+    # day of the previous month, like Excel.
+    def self.date_func(year : CellValue, month : CellValue, day : CellValue) : CellValue
+      if error = first_error([year, month, day])
+        return error
+      end
+      y = to_float(year)
+      m = to_float(month)
+      d = to_float(day)
+      return value if y.nil? || m.nil? || d.nil?
+
+      total_months = (y.to_i * 12) + (m.to_i - 1)
+      base_year = total_months // 12
+      base_month = total_months % 12 + 1
+      epoch = Time.utc(base_year, base_month, 1) + Time::Span.new(seconds: (d.to_i64 - 1) * 86400)
+
+      seconds = (epoch - Time.utc(1900, 1, 1)).total_seconds.to_i64
+      days = (seconds // 86400).to_i
+      (days + 2).to_f
+    end
+
     # EOMONTH: Returns last day of month offset from date
     def self.eomonth(start_date : CellValue, months : CellValue = 0.0) : CellValue
+      if error = first_error([start_date, months])
+        return error
+      end
       start = to_float(start_date)
       m = to_float(months) || 0.0
       return value if start.nil?
@@ -1323,9 +1492,12 @@ module Sheety
       criterion = to_string(criteria)
 
       range.each_with_index do |value, idx|
-        if matches_criteria?(value, criterion) && idx < sum_range.size
-          num = to_float(sum_range[idx])
-          total += num if num
+        next unless idx < sum_range.size
+        next unless matches_criteria?(value, criterion)
+        summed = sum_range[idx]
+        return summed if summed.is_a?(ErrorValue)
+        if num = to_float(summed)
+          total += num
         end
       end
 
@@ -1424,7 +1596,8 @@ module Sheety
       return na if candidate.nil?
 
       col = col_idx.to_i - 1
-      col < candidate.size ? candidate[col] : ref
+      return ref if col >= candidate.size
+      blank_as_zero(candidate[col])
     end
 
     # HLOOKUP: Horizontal lookup
@@ -1464,7 +1637,7 @@ module Sheety
       target_row = row_idx.to_i - 1
       return ref if target_row >= table_array.size
 
-      table_array[target_row][match_col]?
+      blank_as_zero(table_array[target_row][match_col]?)
     end
 
     # INDEX: Returns value from array at given position
@@ -1479,7 +1652,7 @@ module Sheety
       return ref if target_row >= array.size
       return ref if target_col >= array[target_row].size
 
-      array[target_row][target_col]? || ref
+      blank_as_zero(array[target_row][target_col]? || ref)
     end
   end
 end

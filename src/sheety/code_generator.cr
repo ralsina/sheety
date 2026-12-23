@@ -390,6 +390,12 @@ module Sheety
         "Sheety::Functions.month(#{args[0]})"
       when "DAY"
         "Sheety::Functions.day(#{args[0]})"
+      when "DATE"
+        if args.size == 3
+          "Sheety::Functions.date_func(#{args.join(", ")})"
+        else
+          value_error
+        end
       when "DATEDIF"
         "Sheety::Functions.datedif(#{args.join(", ")})"
       when "EOMONTH"
