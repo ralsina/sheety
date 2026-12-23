@@ -1,7 +1,10 @@
-FROM --platform=${TARGETPLATFORM:-linux/amd64} alpine:3.23 AS build
+# croupier 0.17.2 uses the Crystal `sync` module, which needs Crystal
+# >= 1.19; Alpine's distro crystal package lags behind (3.23 ships
+# 1.18.2). Use the official Crystal image — its Alpine variant ships
+# everything needed for static builds — pinned to the same version as CI.
+FROM --platform=${TARGETPLATFORM:-linux/amd64} crystallang/crystal:1.21.0-alpine
+
 RUN apk add --no-cache \
-    crystal \
-    shards \
     yaml-dev \
     yaml-static \
     openssl-dev \
@@ -16,5 +19,3 @@ RUN apk add --no-cache \
     pcre2-static \
     gmp-static \
     make
-
-
