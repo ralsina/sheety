@@ -41,6 +41,89 @@ module Sheety
     SPLIT_THRESHOLD = 500
     CHUNK_SIZE      = 500
 
+    # A problem found while lowering one formula. Typed rather than a
+    # pre-formatted string so callers can branch and test on the kind;
+    # user-facing text is produced only through #to_message, at the
+    # warning-printing boundary.
+    abstract struct Problem
+      getter key : String
+
+      def initialize(@key : String)
+      end
+
+      abstract def to_message : String
+    end
+
+    # The formula text could not be parsed into an AST at all.
+    struct UnparseableFormulaProblem < Problem
+      getter formula : String
+
+      def initialize(key : String, @formula : String)
+        super(key)
+      end
+
+      def to_message : String
+        "#{@key}: #{@formula.inspect} could not be parsed; the cell will show #VALUE!"
+      end
+    end
+
+    # The formula references named ranges, which have no resolution
+    # mechanism; the task naturally shows #NAME?.
+    struct NamedRangeProblem < Problem
+      getter names : Array(String)
+
+      def initialize(key : String, @names : Array(String))
+        super(key)
+      end
+
+      def to_message : String
+        "#{@key}: named range#{@names.size > 1 ? "s" : ""} #{@names.join(", ")} not supported; the cell will show #NAME?"
+      end
+    end
+
+    # A range reference cannot be parsed at all (whole-row ranges,
+    # malformed bounds).
+    struct UnsupportedRangeProblem < Problem
+      getter range : String
+
+      def initialize(key : String, @range : String)
+        super(key)
+      end
+
+      def to_message : String
+        "#{@key}: Unsupported range reference: #{@range}; the cell will show #VALUE!"
+      end
+    end
+
+    # A range parses but expands past MAX_RANGE_CELLS.
+    struct OversizedRangeProblem < Problem
+      getter range : String
+      getter cells : Int32
+      getter limit : Int32
+
+      def initialize(key : String, @range : String, @cells : Int32, @limit : Int32)
+        super(key)
+      end
+
+      def to_message : String
+        "#{@key}: Range #{@range} expands to #{@cells} cells (limit is #{@limit}); the cell will show #VALUE!"
+      end
+    end
+
+    # Any other formula-level failure, kept as its reason string because
+    # FormulaError has no further structure at the raise site.
+    struct InvalidFormulaProblem < Problem
+      getter reason : String?
+
+      def initialize(key : String, @reason : String?)
+        super(key)
+      end
+
+      def to_message : String
+        "#{@key}: #{@reason || "invalid formula"}; the cell will show #VALUE!"
+      end
+    end
+
     # One formula's precomputed artifacts, built once by `build_plans` and
     # shared by the setup, shape-helper and task-registration sections.
     # `ast`/`calc_code` are nil/"" for formulas with a hard problem (they
@@ -51,7 +134,7 @@ module Sheety
       calc_code : String,
       dependencies : Set(String),
       ranges : Set(DependencyExtractor::RangeDependency),
-      problem : String?
+      problem : Problem?
 
     @formulas : Hash(String, FormulaInfo)
     @generator : CodeGenerator
@@ -65,10 +148,10 @@ module Sheety
     # Maps FormulaInfo#key -> index of its shared calc_shape_N helper.
     # Built once per generate_source call; nil outside that scope.
     @shape_assignment : Hash(String, Int32)?
-    # Human-readable per-formula problems found by the last generate_source
-    # call ("Sheet1!B2: unsupported range ..."). Exposed so callers and
-    # specs can assert on what users are warned about.
-    getter validation_problems : Array(String)
+    # Typed per-formula problems found by the last generate_source call.
+    # Exposed so callers and specs can branch and assert on the problem
+    # kind; format with #to_message for user-facing text.
+    getter validation_problems : Array(Problem)
 
     def initialize
       @formulas = Hash(String, FormulaInfo).new
@@ -78,7 +161,7 @@ module Sheety
       @original_filename = nil
       @initial_position = nil
       @shape_assignment = nil
-      @validation_problems = Array(String).new
+      @validation_problems = Array(Problem).new
     end
 
     # Set the original filename (for save functionality)
@@ -125,23 +208,24 @@ module Sheety
       key.gsub(/[!\/]/, "_")
     end
 
-    # Parse and lower every formula once, collecting per-formula problems
-    # (unparseable formulas, unsupported ranges, oversized ranges, named
-    # ranges) instead of failing the whole generation. Hard problems become
-    # #VALUE! tasks; named-range formulas keep their (naturally #NAME?)
-    # tasks. Everything found lands in validation_problems so callers can
-    # warn the user once, in one block.
+    # Parse and lower every formula once, collecting typed per-formula
+    # problems (unparseable formulas, unsupported ranges, oversized ranges,
+    # named ranges) instead of failing the whole generation. Hard problems
+    # become #VALUE! tasks; named-range formulas keep their (naturally
+    # #NAME?) tasks. Everything found lands in validation_problems so
+    # callers can warn the user once, in one block.
     private def build_plans : Array(Plan)
       plans = Array(Plan).new
-      problems = Array(String).new
+      problems = Array(Problem).new
 
       @formulas.each do |_, info|
         formula = info.formula.starts_with?("=") ? info.formula : "=#{info.formula}"
 
         ast = parse_formula(formula)
         if ast.nil?
-          problems << "#{info.key}: #{formula.inspect} could not be parsed; the cell will show #VALUE!"
-          plans << Plan.new(info, nil, "", Set(String).new, Set(DependencyExtractor::RangeDependency).new, "unparseable formula")
+          problem = UnparseableFormulaProblem.new(info.key, formula)
+          problems << problem
+          plans << Plan.new(info, nil, "", Set(String).new, Set(DependencyExtractor::RangeDependency).new, problem)
           next
         end
 
@@ -149,16 +233,25 @@ module Sheety
         # show #NAME?. Warn instead of failing silently.
         named = named_references(ast).uniq
         unless named.empty?
-          problems << "#{info.key}: named range#{named.size > 1 ? "s" : ""} #{named.join(", ")} not supported; the cell will show #NAME?"
+          problems << NamedRangeProblem.new(info.key, named)
         end
 
         begin
           calc_code = @generator.generate(ast, CodeGenerator::Context.new(info.sheet))
           extraction = @extractor.extract_with_ranges(ast, info.sheet)
           plans << Plan.new(info, ast, calc_code, extraction.dependencies, extraction.ranges, nil)
+        rescue ex : UnsupportedRangeError
+          problem = UnsupportedRangeProblem.new(info.key, ex.range)
+          problems << problem
+          plans << Plan.new(info, nil, "", Set(String).new, Set(DependencyExtractor::RangeDependency).new, problem)
+        rescue ex : OversizedRangeError
+          problem = OversizedRangeProblem.new(info.key, ex.range, ex.cells, ex.limit)
+          problems << problem
+          plans << Plan.new(info, nil, "", Set(String).new, Set(DependencyExtractor::RangeDependency).new, problem)
         rescue ex : FormulaError
-          problems << "#{info.key}: #{ex.message}; the cell will show #VALUE!"
-          plans << Plan.new(info, nil, "", Set(String).new, Set(DependencyExtractor::RangeDependency).new, ex.message || "invalid formula")
+          problem = InvalidFormulaProblem.new(info.key, ex.message)
+          problems << problem
+          plans << Plan.new(info, nil, "", Set(String).new, Set(DependencyExtractor::RangeDependency).new, problem)
         end
       end
 
@@ -196,7 +289,7 @@ module Sheety
       unless @validation_problems.empty?
         STDERR.puts "\nWarning: #{@validation_problems.size} formula problem(s) detected:"
         @validation_problems.each do |problem|
-          STDERR.puts "  #{problem}"
+          STDERR.puts "  #{problem.to_message}"
         end
       end
 
@@ -517,7 +610,7 @@ puts ""
           io << %(    result = (#{param_body})\n)
           io << %(    format_result(result)\n)
           io << %(  rescue e : Exception\n)
-          io << %(    "#ERROR: " + (e.message || "Unknown error")\n)
+          io << %(    format_result(Sheety::Functions::RuntimeErrorValue.new(e))\n)
           io << %(  end\n)
           io << %(end\n\n)
         end
@@ -648,7 +741,7 @@ puts ""
             result = (#{calc_code})
             format_result(result)
           rescue e : Exception
-            "#ERROR: " + (e.message || "Unknown error")
+            format_result(Sheety::Functions::RuntimeErrorValue.new(e))
           end)
                   end
 

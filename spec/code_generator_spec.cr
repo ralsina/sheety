@@ -1258,8 +1258,10 @@ describe Sheety::CroupierGenerator do
       gen.add_formula("C3", "=SUM(", "Sheet1")
       source = gen.generate_source.entrypoint
       gen.validation_problems.size.should eq(1)
-      gen.validation_problems.first.should contain("Sheet1!C3")
-      gen.validation_problems.first.should contain("could not be parsed")
+      problem = gen.validation_problems.first
+      problem.should be_a(Sheety::CroupierGenerator::UnparseableFormulaProblem)
+      problem.to_message.should contain("Sheet1!C3")
+      problem.to_message.should contain("could not be parsed")
       source.should contain("body: ->{ \"#VALUE!\" }")
     end
 
@@ -1267,8 +1269,13 @@ describe Sheety::CroupierGenerator do
       gen = Sheety::CroupierGenerator.new
       gen.add_formula("D4", "=SUM(1:2)", "Sheet1")
       source = gen.generate_source.entrypoint
-      gen.validation_problems.first.should contain("Sheet1!D4")
-      gen.validation_problems.first.should contain("Unsupported range")
+      problem = gen.validation_problems.first
+      problem.should be_a(Sheety::CroupierGenerator::UnsupportedRangeProblem)
+      if range_problem = problem.as?(Sheety::CroupierGenerator::UnsupportedRangeProblem)
+        range_problem.range.should eq("1:2")
+      end
+      problem.to_message.should contain("Sheet1!D4")
+      problem.to_message.should contain("Unsupported range")
       source.should contain("body: ->{ \"#VALUE!\" }")
     end
 
@@ -1277,8 +1284,10 @@ describe Sheety::CroupierGenerator do
       gen.add_formula("B1", "=MyRange", "Sheet1")
       source = gen.generate_source.entrypoint
       gen.validation_problems.size.should eq(1)
-      gen.validation_problems.first.should contain("MyRange")
-      gen.validation_problems.first.should contain("#NAME?")
+      problem = gen.validation_problems.first
+      problem.should be_a(Sheety::CroupierGenerator::NamedRangeProblem)
+      problem.to_message.should contain("MyRange")
+      problem.to_message.should contain("#NAME?")
       source.should contain(%(Sheety::Functions::ErrorValue.new("#NAME?")))
       source.should contain("kv://Sheet1!B1")
     end
@@ -1288,6 +1297,27 @@ describe Sheety::CroupierGenerator do
       gen.add_formula("A3", "=SUM(A1:A2)", "Sheet1")
       gen.generate_source.entrypoint
       gen.validation_problems.should be_empty
+    end
+
+    it "reports oversized ranges with their typed bounds" do
+      gen = Sheety::CroupierGenerator.new
+      gen.add_formula("E5", "=SUM(A1:A99999999)", "Sheet1")
+      gen.generate_source.entrypoint
+      problem = gen.validation_problems.first
+      problem.should be_a(Sheety::CroupierGenerator::OversizedRangeProblem)
+      if oversized = problem.as?(Sheety::CroupierGenerator::OversizedRangeProblem)
+        oversized.limit.should eq(Sheety::DependencyExtractor::MAX_RANGE_CELLS)
+      end
+    end
+
+    it "routes runtime crashes through the typed RuntimeErrorValue" do
+      gen = Sheety::CroupierGenerator.new
+      gen.add_formula("F6", "=A1/0", "Sheet1")
+      source = gen.generate_source.entrypoint
+
+      # Both the shared-helper and the inline fallback rescue wrap the
+      # exception in a typed value instead of assembling a string inline.
+      source.should contain("format_result(Sheety::Functions::RuntimeErrorValue.new(e))")
     end
   end
 end

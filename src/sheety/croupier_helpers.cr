@@ -73,7 +73,10 @@ module Sheety
       result
     end
 
-    # Convert task result to string for k/v store output
+    # Convert task result to string for k/v store output. Error outcomes
+    # stay typed (Functions::ErrorValue for Excel-domain errors,
+    # Functions::RuntimeErrorValue for crashed formulas) all the way to
+    # this single choke point.
     def format_result(result) : String
       case result
       when BigFloat
@@ -87,6 +90,8 @@ module Sheety
       when Bool
         result ? "TRUE" : "FALSE"
       when Sheety::Functions::ErrorValue
+        result.to_s
+      when Sheety::Functions::RuntimeErrorValue
         result.to_s
       when Nil
         ""

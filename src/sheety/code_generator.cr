@@ -135,7 +135,7 @@ module Sheety
     end
 
     private def visit(node : ErrorValue, context : Context) : String
-      "Sheety::Functions::ErrorValue.new(#{node.error_value.inspect})"
+      "Sheety::Functions::ErrorValue.new(#{node.error_value.code_text.inspect})"
     end
 
     private def visit(node : CellRef, context : Context) : String
@@ -158,7 +158,7 @@ module Sheety
       # loudly instead of computing over an empty cell set.
       bounds = CellRefs.parse_range(node.range)
       unless bounds
-        raise FormulaError.new("Unsupported range reference: #{node.range}")
+        raise UnsupportedRangeError.new(node.range)
       end
       sheet = node.sheet || context.sheet
 

@@ -78,7 +78,7 @@ module Sheety
       # the generator turns those formulas into loud #VALUE! tasks rather
       # than silently depending on nothing.
       bounds = CellRefs.parse_range(node.range)
-      raise FormulaError.new("Unsupported range reference: #{node.range}") unless bounds
+      raise UnsupportedRangeError.new(node.range) unless bounds
       cell_sheet = node.sheet || sheet
 
       # Record the bounds before expanding: the generator initializes the
@@ -129,9 +129,8 @@ module Sheety
       rows = end_row - start_row + 1
       columns = end_col_num - start_col_num + 1
       if rows > 0 && columns > 0 && rows * columns > MAX_RANGE_CELLS
-        raise FormulaError.new(
-          "Range #{start_col}#{start_row}:#{end_col}#{end_row} expands to #{rows * columns} cells " \
-          "(limit is #{MAX_RANGE_CELLS})"
+        raise OversizedRangeError.new(
+          "#{start_col}#{start_row}:#{end_col}#{end_row}", rows * columns, MAX_RANGE_CELLS
         )
       end
 

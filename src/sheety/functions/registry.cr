@@ -1,4 +1,5 @@
 require "big"
+require "../errors"
 
 module Sheety
   module Functions
@@ -6,7 +7,7 @@ module Sheety
     # BigFloat is used for arbitrary precision arithmetic where it matters (e.g. SUM),
     # while Float64 is accepted as the natural result of most math functions (Math.sqrt,
     # Random.rand, etc.) so we don't fight the standard library's numeric types.
-    alias CellValue = BigFloat | Float64 | String | Bool | ErrorValue?
+    alias CellValue = BigFloat | Float64 | String | Bool | ErrorValue | RuntimeErrorValue?
 
     # Default precision for BigFloat operations (enough for most Excel use cases)
     DEFAULT_PRECISION = 64
@@ -82,11 +83,23 @@ module Sheety
       TimeHelpers.utc_days_in_month(year, month)
     end
 
-    # Excel error value representation
+    # Excel error value representation. Holds a typed ExcelError code so
+    # invalid codes are unrepresentable; display text is produced by the
+    # enum's #to_s.
     struct ErrorValue
-      getter error : String
+      getter error : ExcelError
 
-      def initialize(@error : String)
+      def initialize(@error : ExcelError)
+      end
+
+      # Build from validated display text ("#N/A"). Raises on anything the
+      # Excel error set doesn't cover.
+      def initialize(text : String)
+        parsed = ExcelError.from_code?(text)
+        unless parsed
+          raise FormulaError.new("Unknown Excel error code: #{text}")
+        end
+        @error = parsed
       end
 
       def to_s(io : IO) : Nil
@@ -94,29 +107,45 @@ module Sheety
       end
 
       def inspect(io : IO) : Nil
-        io << "<Error #{@error}>"
+        io << "<Error " << @error << ">"
+      end
+    end
+
+    # A formula task that crashed at runtime — as opposed to Excel-domain
+    # errors, which are ErrorValue and never raise. Wrapping the exception
+    # in a CellValue keeps it typed through format_result (the single
+    # choke point where values become display text) instead of the
+    # generated code assembling "#ERROR: ..." strings inline.
+    struct RuntimeErrorValue
+      getter exception : Exception
+
+      def initialize(@exception : Exception)
+      end
+
+      def to_s(io : IO) : Nil
+        io << "#ERROR: " << (@exception.message || "Unknown error")
       end
     end
 
     # Create common Excel errors
     def self.div0 : ErrorValue
-      ErrorValue.new("#DIV/0!")
+      ErrorValue.new(ExcelError::Div0)
     end
 
     def self.value : ErrorValue
-      ErrorValue.new("#VALUE!")
+      ErrorValue.new(ExcelError::Value)
     end
 
     def self.ref : ErrorValue
-      ErrorValue.new("#REF!")
+      ErrorValue.new(ExcelError::Ref)
     end
 
     def self.name : ErrorValue
-      ErrorValue.new("#NAME?")
+      ErrorValue.new(ExcelError::Name)
     end
 
     def self.num : ErrorValue
-      ErrorValue.new("#NUM!")
+      ErrorValue.new(ExcelError::Num)
     end
 
     # Excel's MIN/MAX of an empty set is 0, not an error.
@@ -125,7 +154,7 @@ module Sheety
     end
 
     def self.na : ErrorValue
-      ErrorValue.new("#N/A")
+      ErrorValue.new(ExcelError::Na)
     end
 
     # Helper to extract numeric values from cell values, ignoring errors and non-numeric values

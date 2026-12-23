@@ -117,11 +117,13 @@ module Sheety
     class ErrorToken < Operand
       ERROR_REGEX = /^\s*(?P<name>#(?:NULL!|DIV\/0!|VALUE!|REF!|NUM!|NAME\?|N\/A))/i
 
-      # Excel error types
+      # Excel error types. A thin wrapper over the shared ExcelError enum
+      # (see errors.cr) so the token layer and the value layer speak the
+      # same closed set of codes.
       struct XlError
-        property value : String
+        property value : ExcelError
 
-        def initialize(@value : String)
+        def initialize(@value : ExcelError)
         end
 
         def to_s(io : IO) : Nil
@@ -133,26 +135,20 @@ module Sheety
         end
 
         # Standard Excel errors
-        NULL  = XlError.new("#NULL!")
-        DIV   = XlError.new("#DIV/0!")
-        VALUE = XlError.new("#VALUE!")
-        REF   = XlError.new("#REF!")
-        NUM   = XlError.new("#NUM!")
-        NAME  = XlError.new("#NAME?")
-        NA    = XlError.new("#N/A")
+        NULL  = XlError.new(ExcelError::Null)
+        DIV   = XlError.new(ExcelError::Div0)
+        VALUE = XlError.new(ExcelError::Value)
+        REF   = XlError.new(ExcelError::Ref)
+        NUM   = XlError.new(ExcelError::Num)
+        NAME  = XlError.new(ExcelError::Name)
+        NA    = XlError.new(ExcelError::Na)
 
         def self.from_string(s : String) : XlError
-          case s.upcase
-          when "#NULL!"  then NULL
-          when "#DIV/0!" then DIV
-          when "#VALUE!" then VALUE
-          when "#REF!"   then REF
-          when "#NUM!"   then NUM
-          when "#NAME?"  then NAME
-          when "#N/A"    then NA
-          else
+          parsed = ExcelError.from_code?(s)
+          unless parsed
             raise FormulaError.new("Unknown error type: #{s}")
           end
+          XlError.new(parsed)
         end
       end
 
@@ -167,7 +163,7 @@ module Sheety
       def process(match : Regex::MatchData) : Nil
         super
         @attr["expr"] = name.upcase
-        @attr["error"] = XlError.from_string(name).value
+        @attr["error"] = XlError.from_string(name).value.code_text
       end
 
       def compile : XlError

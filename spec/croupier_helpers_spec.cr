@@ -86,4 +86,25 @@ describe Sheety::CroupierHelpers do
       bin_pow("9", "0.5").should eq("3")
     end
   end
+
+  describe "#format_result with RuntimeErrorValue" do
+    it "formats a crashed formula through the typed wrapper" do
+      ex = ArgumentError.new("boom")
+      formatted = format_result(Sheety::Functions::RuntimeErrorValue.new(ex))
+      formatted.should eq("#ERROR: boom")
+    end
+
+    it "falls back to Unknown error when the exception has no message" do
+      ex = Exception.new
+      formatted = format_result(Sheety::Functions::RuntimeErrorValue.new(ex))
+      formatted.should eq("#ERROR: Unknown error")
+    end
+  end
+
+  describe "#format_result with typed ExcelError" do
+    it "renders enum-backed error values as their Excel text" do
+      format_result(Sheety::Functions::ErrorValue.new(Sheety::ExcelError::Div0)).should eq("#DIV/0!")
+      format_result(Sheety::Functions::ErrorValue.new(Sheety::ExcelError::Na)).should eq("#N/A")
+    end
+  end
 end

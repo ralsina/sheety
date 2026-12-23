@@ -73,16 +73,16 @@ module Sheety
 
     # Error value node
     class ErrorValue < Node
-      property error_value : String
+      property error_value : ExcelError
 
-      def initialize(@error_value : String)
+      def initialize(@error_value : ExcelError)
         super()
-        @attr["error"] = @error_value
-        @attr["expr"] = @error_value
+        @attr["error"] = @error_value.code_text
+        @attr["expr"] = @error_value.code_text
       end
 
       def expr : String
-        @error_value
+        @error_value.code_text
       end
     end
 
