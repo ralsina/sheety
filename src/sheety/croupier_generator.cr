@@ -1,6 +1,7 @@
 require "big"
 require "croupier"
 require "./ast"
+require "./cell_refs"
 
 module Sheety
   # Generates and registers Croupier tasks from Excel formulas
@@ -603,25 +604,37 @@ puts ""
 
       dependencies = plan.dependencies
 
-      # Generate the concrete calculation code. Used to derive inputs (by
-      # scanning for fetch_cell_range calls) and as the fallback body.
+      # Generate the concrete calculation code. Used as the fallback body.
       calc_code = plan.calc_code
 
-      # Build the inputs array expression - use range helpers when ranges appear
-      # (both fetch_cell_range and fetch_cell_range_2d share the same argument
-      # list, so one pattern catches either helper)
-      range_matches = calc_code.scan(/fetch_cell_range(?:_2d)?\(([^)]+)\)/).map(&.[1])
+      # Build the inputs array expression from the extractor's normalized
+      # range bounds — the same bounds the setup code's initialize_range
+      # calls use — rather than regex-scanning calc_code, which could miss
+      # ranges whose sheet literals contain parentheses.
+      range_input_calls = plan.ranges.map do |range|
+        bounds = range.bounds
+        "range_inputs(#{range.sheet.inspect}, #{bounds.start_col.inspect}, #{bounds.start_row}, #{bounds.end_col.inspect}, #{bounds.end_row})"
+      end
 
-      inputs_expr = if !range_matches.empty?
-                      # Multiple ranges - combine them with + operator
-                      range_inputs_calls = range_matches.map { |range_params| "range_inputs(#{range_params})" }
-                      range_inputs_calls.join(" + ")
-                    elsif dependencies.empty?
+      # The dependencies set holds every referenced cell, including the ones
+      # each range expands to. Keep only the standalone cells no range
+      # covers, so a formula like =SUM(A1:A3) + B5 still re-runs when B5
+      # changes instead of silently losing that dependency.
+      standalone_deps = dependencies.reject { |dep| covered_by_ranges?(dep, plan.ranges) }
+
+      inputs_expr = if range_input_calls.empty? && standalone_deps.empty?
                       "[] of String"
                     else
                       # Inspect so sheet names that need escaping (a quote, a
                       # backslash) stay valid Crystal literals.
-                      "[" + dependencies.map { |dep| %(kv://#{dep}).inspect }.join(", ") + "] of String"
+                      cells_expr = "[" + standalone_deps.map { |dep| %(kv://#{dep}).inspect }.join(", ") + "] of String"
+                      if range_input_calls.empty?
+                        cells_expr
+                      elsif standalone_deps.empty?
+                        range_input_calls.join(" + ")
+                      else
+                        (range_input_calls + [cells_expr]).join(" + ")
+                      end
                     end
 
       # Body: if this formula shares a calc_shape_N helper, call it with the
@@ -640,6 +653,27 @@ puts ""
                   end
 
       %(  {id: #{id.inspect}, inputs: ->{ #{inputs_expr} }, output: #{output.inspect}, body: ->{ #{body_expr} }},\n)
+    end
+
+    # True when a dependency key ("Sheet1!B5" or bare "B5") falls inside one
+    # of the given recorded ranges, so the range_inputs call already covers
+    # it and it must not be added as a standalone input as well.
+    private def covered_by_ranges?(dep : String, ranges : Set(DependencyExtractor::RangeDependency)) : Bool
+      parts = dep.split("!", 2)
+      sheet = parts.size > 1 ? parts[0] : nil
+      ref = parts.size > 1 ? parts[1] : parts[0]
+
+      parsed = CellRefs.parse_ref(ref)
+      return false unless parsed
+
+      ranges.any? do |range|
+        next false if range.sheet != sheet
+
+        bounds = range.bounds
+        col = parsed[:col]
+        col >= CellRefs.col_to_num(bounds.start_col) && col <= CellRefs.col_to_num(bounds.end_col) &&
+          parsed[:row] >= bounds.start_row && parsed[:row] <= bounds.end_row
+      end
     end
 
     # Generate TUI mode

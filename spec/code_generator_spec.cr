@@ -984,6 +984,29 @@ describe Sheety::CroupierGenerator do
       source.should contain(%(range_inputs(nil, "A", 1, "A", 5)))
     end
 
+    it "keeps standalone cell dependencies when the formula also uses a range" do
+      gen = Sheety::CroupierGenerator.new
+      gen.add_formula("D1", "=SUM(A1:A3) + B5", "Sheet1")
+      source = gen.generate_source.entrypoint
+
+      # The range still contributes its inputs...
+      source.should contain(%(range_inputs("Sheet1", "A", 1, "A", 3)))
+      # ...but the individual cell must not be dropped from the task inputs,
+      # or Croupier would never re-run this task when B5 changes.
+      source.should contain(%(kv://Sheet1!B5))
+    end
+
+    it "does not duplicate range cells as standalone dependencies" do
+      gen = Sheety::CroupierGenerator.new
+      gen.add_formula("C1", "=SUM(A1:A3) + A2", "Sheet1")
+      source = gen.generate_source.entrypoint
+
+      # A2 is inside the range, so it is covered by range_inputs and must
+      # not also appear as an individual kv:// input.
+      source.should contain(%(range_inputs("Sheet1", "A", 1, "A", 3)))
+      source.should_not contain(%(kv://Sheet1!A2))
+    end
+
     it "escapes dependency input keys for sheets whose names need escaping" do
       gen = Sheety::CroupierGenerator.new
       gen.add_formula("B1", "=A1*2", %(Q"1))
