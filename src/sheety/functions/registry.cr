@@ -196,9 +196,12 @@ module Sheety
     # Excel shows whole numbers without a decimal part: =5&"x" is "5x",
     # not "5.0x". BigFloat#to_s always renders "5.0", so normalize here —
     # this is the single coercion point for number-to-text (concatenation,
-    # CONCAT, LEN, COUNTIF criteria, ...).
+    # CONCAT, LEN, COUNTIF criteria, ...). Overflow-safe: BigFloat#to_i
+    # raises past Int32, so compare against #floor and use BigInt output.
     private def self.whole_or_string(num : BigFloat | Float64) : String
-      num == num.to_i ? num.to_i.to_s : num.to_s
+      big = BigFloat.new(num)
+      return big.to_s unless big.finite?
+      big == big.floor ? big.to_big_i.to_s : big.to_s
     end
 
     # Helper to convert cell value to BigFloat
@@ -1070,12 +1073,14 @@ module Sheety
       # Basic format codes support
       case fmt
       when /^0+$/, /^0+\.0+$/
-        # Decimal format
+        # Decimal format: Excel keeps the format's width ("0.00" of 2.5 is
+        # "2.50"), but a whole-number format ("0") shows no decimal part.
         decimal_places = fmt.count('0') - (fmt.index('.') || fmt.size)
-        excel_round(num, decimal_places).to_s
+        rounded = excel_round(num, decimal_places)
+        decimal_places > 0 ? sprintf("%.#{decimal_places}f", rounded) : whole_or_string(rounded)
       when /#,##0/
-        # Thousands separator
-        num.to_s.reverse.gsub(/(\d{3})(?=\d)/, "\\1,").reverse
+        # Thousands separator (whole-number format)
+        whole_or_string(num).reverse.gsub(/(\d{3})(?=\d)/, "\\1,").reverse
       when /^%$/
         "#{(num * 100).round(0).to_i}%"
       else

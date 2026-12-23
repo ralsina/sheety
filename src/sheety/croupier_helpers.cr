@@ -89,8 +89,11 @@ module Sheety
     def format_result(result) : String
       case result
       when BigFloat
-        if result == result.to_i
-          result.to_i.to_s
+        # Whole numbers display without a decimal part ("10", not "10.0").
+        # Overflow-safe: BigFloat#to_i raises past Int32, so compare
+        # against #floor and emit via BigInt.
+        if result.finite? && result == result.floor
+          result.to_big_i.to_s
         else
           result.to_s
         end
