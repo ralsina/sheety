@@ -67,18 +67,22 @@ describe Sheety::CroupierHelpers do
       bin_div("6", "4").should eq("1.5")
     end
 
-    it "returns #DIV/0! instead of raising on a zero divisor" do
-      bin_div("6", "0").should eq("#DIV/0!")
+    it "returns a typed #DIV/0! instead of raising on a zero divisor" do
+      result = bin_div("6", "0")
+      result.should eq(Sheety::Functions.div0)
+      format_result(result).should eq("#DIV/0!")
     end
 
-    it "returns nil for non-numeric operands" do
-      bin_div("banana", "2").should be_nil
+    it "yields #VALUE! for non-numeric operands, like Excel" do
+      result = bin_div("banana", "2")
+      result.should eq(Sheety::Functions.value)
+      format_result(result).should eq("#VALUE!")
     end
   end
 
   describe "#bin_pow" do
-    it "raises zero to a negative power as #DIV/0!, like Excel" do
-      bin_pow("0", "-1").should eq("#DIV/0!")
+    it "raises zero to a negative power as a typed #DIV/0!, like Excel" do
+      bin_pow("0", "-1").should eq(Sheety::Functions.div0)
     end
 
     it "computes integer and fractional powers" do

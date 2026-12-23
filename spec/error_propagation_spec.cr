@@ -80,28 +80,42 @@ describe "Excel error propagation" do
       Sheety::Functions.ifs([div0, "a", true, "b"]).should eq(div0)
       Sheety::Functions.ifs([true, "b", false, div0]).should eq("b")
     end
+
+    it "IFERROR returns the fallback for an error value" do
+      Sheety::Functions.iferror(div0, "fallback").should eq("fallback")
+      Sheety::Functions.iferror(na, 42.0).should eq(42.0)
+    end
+
+    it "IFERROR passes a non-error value through untouched" do
+      Sheety::Functions.iferror("value", "fallback").should eq("value")
+      Sheety::Functions.iferror(BigFloat.new(7), "fallback").should eq(BigFloat.new(7))
+    end
   end
 
   describe "arithmetic helpers" do
-    it "bin_add propagates an error operand" do
-      bin_add(div0, BigFloat.new(1)).should eq("#DIV/0!")
-      bin_add(BigFloat.new(1), div0).should eq("#DIV/0!")
+    it "bin_add propagates an error operand as a typed value" do
+      bin_add(div0, BigFloat.new(1)).should eq(div0)
+      bin_add(BigFloat.new(1), div0).should eq(div0)
     end
 
     it "bin_div propagates the left error before the divide-by-zero check" do
-      bin_div(div0, BigFloat.new(0)).should eq("#DIV/0!")
+      bin_div(div0, BigFloat.new(0)).should eq(div0)
+    end
+
+    it "bin_add yields #VALUE! for non-numeric operands, like Excel" do
+      bin_add("banana", BigFloat.new(1)).should eq(Sheety::Functions.value)
     end
 
     it "unary_minus propagates an error operand" do
-      unary_minus(na).should eq("#N/A")
+      unary_minus(na).should eq(na)
     end
 
     it "unary_minus on non-numeric text yields #VALUE!" do
-      unary_minus("abc").should eq("#VALUE!")
+      unary_minus("abc").should eq(Sheety::Functions.value)
     end
 
     it "unary_percent propagates an error operand" do
-      unary_percent(div0).should eq("#DIV/0!")
+      unary_percent(div0).should eq(div0)
     end
   end
 

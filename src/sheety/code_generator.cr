@@ -315,6 +315,12 @@ module Sheety
         else
           value_error
         end
+      when "IFERROR"
+        if args.size == 2
+          "Sheety::Functions.iferror(#{args[0]}, #{args[1]})"
+        else
+          value_error
+        end
       when "IFS"
         # Odd argument counts are rejected (as #VALUE!) by the registry.
         "Sheety::Functions.ifs(Sheety::Functions.flatten(#{args.join(", ")}))"

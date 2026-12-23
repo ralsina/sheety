@@ -121,58 +121,62 @@ module Sheety
       nil
     end
 
-    # Helper for binary arithmetic operations
-    def bin_add(left, right) : String?
+    # Helper for binary arithmetic operations. Results stay typed until
+    # the task body's final format_result: an error operand propagates as
+    # a real ErrorValue (so IFERROR can catch it mid-expression), and a
+    # non-numeric operand yields #VALUE! like Excel ("abc"+1) instead of
+    # masking to a blank.
+    def bin_add(left, right) : Sheety::Functions::CellValue
       if error = propagate_operand_error(left, right)
-        return format_result(error)
+        return error
       end
       ln = Sheety::Functions.to_float(left)
       rn = Sheety::Functions.to_float(right)
-      return unless ln && rn
+      return Sheety::Functions.value unless ln && rn
       format_result(ln + rn)
     end
 
-    def bin_sub(left, right) : String?
+    def bin_sub(left, right) : Sheety::Functions::CellValue
       if error = propagate_operand_error(left, right)
-        return format_result(error)
+        return error
       end
       ln = Sheety::Functions.to_float(left)
       rn = Sheety::Functions.to_float(right)
-      return unless ln && rn
+      return Sheety::Functions.value unless ln && rn
       format_result(ln - rn)
     end
 
-    def bin_mul(left, right) : String?
+    def bin_mul(left, right) : Sheety::Functions::CellValue
       if error = propagate_operand_error(left, right)
-        return format_result(error)
+        return error
       end
       ln = Sheety::Functions.to_float(left)
       rn = Sheety::Functions.to_float(right)
-      return unless ln && rn
+      return Sheety::Functions.value unless ln && rn
       format_result(ln * rn)
     end
 
-    def bin_div(left, right) : String?
+    def bin_div(left, right) : Sheety::Functions::CellValue
       if error = propagate_operand_error(left, right)
-        return format_result(error)
+        return error
       end
       ln = Sheety::Functions.to_float(left)
       rn = Sheety::Functions.to_float(right)
-      return unless ln && rn
+      return Sheety::Functions.value unless ln && rn
       # BigFloat division by zero raises; Excel shows #DIV/0!.
-      return format_result(Sheety::Functions.div0) if rn == 0
+      return Sheety::Functions.div0 if rn == 0
       format_result(ln / rn)
     end
 
-    def bin_pow(left, right) : String?
+    def bin_pow(left, right) : Sheety::Functions::CellValue
       if error = propagate_operand_error(left, right)
-        return format_result(error)
+        return error
       end
       ln = Sheety::Functions.to_float(left)
       rn = Sheety::Functions.to_float(right)
-      return unless ln && rn
+      return Sheety::Functions.value unless ln && rn
       # Zero to a negative power raises; Excel shows #DIV/0!.
-      return format_result(Sheety::Functions.div0) if ln == 0 && rn < 0
+      return Sheety::Functions.div0 if ln == 0 && rn < 0
       # For integer exponents, use BigFloat's ** operator
       if rn == rn.to_i
         format_result(ln ** rn.to_i)
@@ -184,22 +188,22 @@ module Sheety
 
     # Unary minus: =-A1. Excel propagates an error operand untouched and
     # shows #VALUE! for non-numeric text.
-    def unary_minus(value) : String
+    def unary_minus(value) : Sheety::Functions::CellValue
       if value.is_a?(Sheety::Functions::ErrorValue)
-        return format_result(value)
+        return value
       end
       num = Sheety::Functions.to_float(value)
-      return format_result(Sheety::Functions.value) if num.nil?
+      return Sheety::Functions.value if num.nil?
       format_result(-num)
     end
 
     # Unary percent: =A1%. Same error semantics as unary minus.
-    def unary_percent(value) : String
+    def unary_percent(value) : Sheety::Functions::CellValue
       if value.is_a?(Sheety::Functions::ErrorValue)
-        return format_result(value)
+        return value
       end
       num = Sheety::Functions.to_float(value)
-      return format_result(Sheety::Functions.value) if num.nil?
+      return Sheety::Functions.value if num.nil?
       format_result(num / 100)
     end
 

@@ -559,6 +559,15 @@ module Sheety
       false_value
     end
 
+    # IFERROR: Returns value_if_error when value evaluates to an Excel
+    # error (#N/A, #VALUE!, ...), value otherwise. Typed error propagation
+    # makes this a plain value check: every error path — a division, a
+    # range containing an errored cell, an unresolvable name — surfaces
+    # here as an ErrorValue rather than a crash or its display text.
+    def self.iferror(value : CellValue, value_if_error : CellValue) : CellValue
+      value.is_a?(ErrorValue) ? value_if_error : value
+    end
+
     # Helper to convert cell value to boolean
     private def self.to_bool(value : CellValue) : Bool?
       case value

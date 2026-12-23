@@ -1423,3 +1423,24 @@ describe Sheety::CodeGenerator do
     end
   end
 end
+
+describe Sheety::CodeGenerator do
+  describe "IFERROR" do
+    it "dispatches to the registry function" do
+      gen = Sheety::CroupierGenerator.new
+      gen.add_formula("C1", "=IFERROR(A1/B1, \"fallback\")", "Sheet1")
+      source = gen.generate_source.entrypoint
+      source.should contain("Sheety::Functions.iferror(")
+      # The division's operands must both be inputs so a change re-runs it.
+      source.should contain(%(kv://Sheet1!A1))
+      source.should contain(%(kv://Sheet1!B1))
+    end
+
+    it "degrades wrong arity to #VALUE!" do
+      gen = Sheety::CroupierGenerator.new
+      gen.add_formula("C1", "=IFERROR(A1)", "Sheet1")
+      source = gen.generate_source.entrypoint
+      source.should contain("Sheety::Functions::ErrorValue.new(\"#VALUE!\")")
+    end
+  end
+end
