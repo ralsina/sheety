@@ -239,6 +239,34 @@ module Sheety
       [] of CellValue
     end
 
+    # The first Excel error in the given values (looking through nested
+    # arrays), or nil. Excel propagates errors through arithmetic,
+    # aggregates, comparisons and logical functions, so most entry points
+    # start with a first_error check. COUNT and COUNTA deliberately do
+    # not: Excel's COUNT ignores errors and COUNTA counts them.
+    private def self.first_error(values : Enumerable) : ErrorValue?
+      values.each do |value|
+        case value
+        when ErrorValue
+          return value
+        when Array
+          if nested = first_error(value)
+            return nested
+          end
+        end
+      end
+      nil
+    end
+
+    # The & operator: Excel propagates an error operand instead of
+    # concatenating its display text.
+    def self.text_join(left : CellValue, right : CellValue) : CellValue
+      if error = first_error([left, right])
+        return error
+      end
+      to_string(left) + to_string(right)
+    end
+
     # SUM: Adds all numbers - generic version that handles mixed types
     private def self.sum_impl(*args : CellValue | Array(CellValue)) : BigFloat
       all_numbers = Array(BigFloat).new
@@ -257,11 +285,17 @@ module Sheety
 
     # SUM: Multiple arguments (arrays and/or scalars mixed)
     def self.sum(*values : CellValue | Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       sum_impl(*values)
     end
 
     # SUM: Multiple arrays only
     def self.sum(*values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       all_numbers = Array(BigFloat).new
       values.each do |arr|
         all_numbers.concat(extract_numbers(arr))
@@ -271,6 +305,9 @@ module Sheety
 
     # SUM: Single array overload for backward compatibility
     def self.sum(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       numbers = extract_numbers(values)
       numbers.sum
     end
@@ -294,11 +331,17 @@ module Sheety
 
     # AVERAGE: Multiple arguments (arrays and/or scalars mixed)
     def self.average(*values : CellValue | Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       average_impl(*values)
     end
 
     # AVERAGE: Multiple arrays only
     def self.average(*values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       all_numbers = Array(BigFloat).new
       values.each do |arr|
         all_numbers.concat(extract_numbers(arr))
@@ -309,6 +352,9 @@ module Sheety
 
     # AVERAGE: Single array overload for backward compatibility
     def self.average(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       numbers = extract_numbers(values)
       return div0 if numbers.empty?
       numbers.sum / numbers.size
@@ -333,11 +379,17 @@ module Sheety
 
     # MIN: Multiple arguments (arrays and/or scalars mixed)
     def self.min(*values : CellValue | Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       min_impl(*values)
     end
 
     # MIN: Multiple arrays only
     def self.min(*values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       all_numbers = Array(BigFloat).new
       values.each do |arr|
         all_numbers.concat(extract_numbers(arr))
@@ -348,6 +400,9 @@ module Sheety
 
     # MIN: Single array overload for backward compatibility
     def self.min(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       numbers = extract_numbers(values)
       return zero if numbers.empty?
       numbers.min
@@ -372,11 +427,17 @@ module Sheety
 
     # MAX: Multiple arguments (arrays and/or scalars mixed)
     def self.max(*values : CellValue | Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       max_impl(*values)
     end
 
     # MAX: Multiple arrays only
     def self.max(*values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       all_numbers = Array(BigFloat).new
       values.each do |arr|
         all_numbers.concat(extract_numbers(arr))
@@ -387,6 +448,9 @@ module Sheety
 
     # MAX: Single array overload for backward compatibility
     def self.max(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       numbers = extract_numbers(values)
       return zero if numbers.empty?
       numbers.max
@@ -487,6 +551,9 @@ module Sheety
 
     # IF: Specifies a logical test to perform
     def self.if(condition : CellValue, true_value : CellValue, false_value : CellValue) : CellValue
+      if error = first_error([condition])
+        return error
+      end
       cond = to_bool(condition)
       return true_value if cond == true
       false_value
@@ -504,6 +571,9 @@ module Sheety
 
     # AND: Returns TRUE if all arguments are TRUE
     def self.and(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       return false if values.empty?
       values.all? do |v|
         case v
@@ -518,6 +588,9 @@ module Sheety
 
     # OR: Returns TRUE if any argument is TRUE
     def self.or(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       return false if values.empty?
       values.any? do |v|
         case v
@@ -532,6 +605,9 @@ module Sheety
 
     # NOT: Reverses the logic of its argument
     def self.not(value : CellValue) : CellValue
+      if error = first_error([value])
+        return error
+      end
       result = to_bool(value)
       return false if result.nil?
       !result
@@ -541,16 +617,25 @@ module Sheety
 
     # CONCAT: Joins several text strings into one text string (supports multiple arrays)
     def self.concat(*values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       values.flat_map { |array| array.map { |value| to_string(value) } }.join
     end
 
     # CONCAT: Single array overload for backward compatibility
     def self.concat(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       values.map { |v| to_string(v) }.join
     end
 
     # LEFT: Returns the specified number of characters from the start of a text string
     def self.left(text : CellValue, num_chars : CellValue = 1.0) : CellValue
+      if error = first_error([text, num_chars])
+        return error
+      end
       str = to_string(text)
       n = to_float(num_chars) || 1.0
       return value if n < 0
@@ -559,6 +644,9 @@ module Sheety
 
     # RIGHT: Returns the specified number of characters from the end of a text string
     def self.right(text : CellValue, num_chars : CellValue = 1.0) : CellValue
+      if error = first_error([text, num_chars])
+        return error
+      end
       str = to_string(text)
       n = to_float(num_chars) || 1.0
       return value if n < 0
@@ -570,6 +658,9 @@ module Sheety
 
     # MID: Returns a specific number of characters from a text string starting at a specified position
     def self.mid(text : CellValue, start_num : CellValue, num_chars : CellValue) : CellValue
+      if error = first_error([text, start_num, num_chars])
+        return error
+      end
       str = to_string(text)
       start = to_float(start_num) || 1.0
       n = to_float(num_chars) || 0.0
@@ -581,21 +672,33 @@ module Sheety
 
     # LEN: Returns the number of characters in a text string
     def self.len(text : CellValue) : CellValue
+      if error = first_error([text])
+        return error
+      end
       to_string(text).size.to_f
     end
 
     # UPPER: Converts text to uppercase
     def self.upper(text : CellValue) : CellValue
+      if error = first_error([text])
+        return error
+      end
       to_string(text).upcase
     end
 
     # LOWER: Converts text to lowercase
     def self.lower(text : CellValue) : CellValue
+      if error = first_error([text])
+        return error
+      end
       to_string(text).downcase
     end
 
     # TRIM: Removes spaces from text except for single spaces between words
     def self.trim(text : CellValue) : CellValue
+      if error = first_error([text])
+        return error
+      end
       to_string(text).gsub(/\s+/, " ").strip
     end
 
@@ -603,44 +706,64 @@ module Sheety
 
     # Equality test
     def self.eq(left : CellValue, right : CellValue) : CellValue
+      if error = first_error([left, right])
+        return error
+      end
       result = compare_values(left, right)
       result == 0
     end
 
     # Inequality test
     def self.ne(left : CellValue, right : CellValue) : CellValue
+      if error = first_error([left, right])
+        return error
+      end
       result = compare_values(left, right)
       result.nil? ? false : result != 0
     end
 
     # Less than
     def self.lt(left : CellValue, right : CellValue) : CellValue
+      if error = first_error([left, right])
+        return error
+      end
       result = compare_values(left, right)
       result.nil? ? false : result < 0
     end
 
     # Less than or equal
     def self.le(left : CellValue, right : CellValue) : CellValue
+      if error = first_error([left, right])
+        return error
+      end
       result = compare_values(left, right)
       result.nil? ? false : result <= 0
     end
 
     # Greater than
     def self.gt(left : CellValue, right : CellValue) : CellValue
+      if error = first_error([left, right])
+        return error
+      end
       result = compare_values(left, right)
       result.nil? ? false : result > 0
     end
 
     # Greater than or equal
     def self.ge(left : CellValue, right : CellValue) : CellValue
+      if error = first_error([left, right])
+        return error
+      end
       result = compare_values(left, right)
       result.nil? ? false : result >= 0
     end
 
     # Helper to compare two cell values
     # Returns -1 if left < right, 0 if equal, 1 if left > right
+    # Callers propagate error operands before reaching here; a comparison
+    # that still sees an error (SWITCH) treats them as equal, as before.
     private def self.compare_values(left : CellValue, right : CellValue) : Int32?
-      # Handle errors
+      # Handle errors (defensive: SWITCH compares raw values)
       return 0 if left.is_a?(ErrorValue) || right.is_a?(ErrorValue)
 
       # Normalize numbers: any numeric type (BigFloat or Float64) compares against any other
@@ -673,6 +796,9 @@ module Sheety
 
     # MEDIAN: Returns the median of the given numbers
     def self.median(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       numbers = extract_numbers(values)
       return num if numbers.empty?
       return numbers[0] if numbers.size == 1
@@ -689,6 +815,9 @@ module Sheety
 
     # STDEV.S: Estimates standard deviation based on a sample
     def self.stdev(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       numbers = extract_numbers(values)
       return div0 if numbers.size < 2
       return 0.0 if numbers.size == 1
@@ -700,6 +829,9 @@ module Sheety
 
     # STDEV.P: Calculates standard deviation based on entire population
     def self.stdev_p(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       numbers = extract_numbers(values)
       return div0 if numbers.empty?
 
@@ -710,6 +842,9 @@ module Sheety
 
     # VAR.S: Estimates variance based on a sample
     def self.var_s(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       numbers = extract_numbers(values)
       return div0 if numbers.size < 2
 
@@ -719,6 +854,9 @@ module Sheety
 
     # VAR.P: Calculates variance based on entire population
     def self.var_p(values : Array(CellValue)) : CellValue
+      if error = first_error(values)
+        return error
+      end
       numbers = extract_numbers(values)
       return div0 if numbers.empty?
 
@@ -827,6 +965,9 @@ module Sheety
 
     # SUBSTITUTE: Replaces existing text with new text
     def self.substitute(text : CellValue, old_text : CellValue, new_text : CellValue, instance_num : CellValue? = nil) : CellValue
+      if error = first_error([text, old_text, new_text])
+        return error
+      end
       txt = to_string(text)
       old = to_string(old_text)
       new = to_string(new_text)
@@ -887,6 +1028,9 @@ module Sheety
 
     # PROPER: Capitalizes first letter of each word
     def self.proper(text : CellValue) : CellValue
+      if error = first_error([text])
+        return error
+      end
       txt = to_string(text)
       return "" if txt.empty?
 
@@ -1046,6 +1190,11 @@ module Sheety
       return value if pairs.size.odd?
 
       pairs.each_slice(2) do |slice|
+        # Excel propagates an error in a condition, but not an error sitting
+        # in a branch value that is simply never taken.
+        if error = first_error([slice[0]])
+          return error
+        end
         condition = to_bool(slice[0])
         next if condition.nil?
 

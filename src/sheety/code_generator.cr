@@ -188,13 +188,14 @@ module Sheety
     private def visit(node : UnaryOp, context : Context) : String
       operand = visit(node.operand, context)
 
+      # The parser emits "u-"/"u+" for unary minus/plus and "%" for percent.
       case node.operator
-      when "+"
-        "(+(#{operand}))"
-      when "-"
-        "(-(#{operand}))"
+      when "u-"
+        "unary_minus(#{operand})"
+      when "u+"
+        operand
       when "%"
-        "((#{operand}) / 100.0)"
+        "unary_percent(#{operand})"
       else
         "(#{node.operator} #{operand})"
       end
@@ -218,7 +219,7 @@ module Sheety
       when ">="
         "Sheety::Functions.ge(#{left}, #{right})"
       when "&"
-        "Sheety::Functions.to_string(#{left}) + Sheety::Functions.to_string(#{right})"
+        "Sheety::Functions.text_join(#{left}, #{right})"
       when "+"
         "bin_add(#{left}, #{right})"
       when "-"

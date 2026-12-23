@@ -7,9 +7,18 @@ module Sheety
   # These are included in the generated Crystal code to provide
   # efficient cell value fetching operations.
   module CroupierHelpers
-    # Fetch a single cell value with default fallback
-    def fetch_cell(cell_ref : String) : String
-      Croupier::TaskManager.get(cell_ref) || ""
+    # Fetch a single cell value. The k/v store holds display text, so a
+    # stored Excel error code ("#DIV/0!", ...) is converted back into a
+    # typed ErrorValue here — the one place raw cells enter formula
+    # evaluation. That makes error propagation Excel-faithful downstream:
+    # referencing an errored cell yields the error, not its text.
+    def fetch_cell(cell_ref : String) : Sheety::Functions::CellValue
+      raw = Croupier::TaskManager.get(cell_ref) || ""
+      if code = ExcelError.from_code?(raw)
+        Sheety::Functions::ErrorValue.new(code)
+      else
+        raw
+      end
     end
 
     # The k/v store key for a cell. Sheet-less spreadsheets (the
@@ -22,12 +31,12 @@ module Sheety
 
     # Fetch a range of cells (e.g., "Sheet1!A1:A100") as a flat,
     # row-major array of values.
-    def fetch_cell_range(sheet : String?, start_col : String, start_row : Int32, end_col : String, end_row : Int32) : Array(String)
+    def fetch_cell_range(sheet : String?, start_col : String, start_row : Int32, end_col : String, end_row : Int32) : Array(Sheety::Functions::CellValue)
       start_col_num = CellRefs.col_to_num(start_col)
       end_col_num = CellRefs.col_to_num(end_col)
 
       # Build array of cell references and fetch values
-      result = [] of String
+      result = [] of Sheety::Functions::CellValue
       (start_row..end_row).each do |row|
         (start_col_num..end_col_num).each do |col|
           col_str = CellRefs.num_to_col(col)
@@ -41,13 +50,13 @@ module Sheety
     # for functions that take a table argument (VLOOKUP, HLOOKUP, INDEX).
     # Takes the same arguments as fetch_cell_range so the generator treats
     # both helpers uniformly.
-    def fetch_cell_range_2d(sheet : String?, start_col : String, start_row : Int32, end_col : String, end_row : Int32) : Array(Array(String))
+    def fetch_cell_range_2d(sheet : String?, start_col : String, start_row : Int32, end_col : String, end_row : Int32) : Array(Array(Sheety::Functions::CellValue))
       start_col_num = CellRefs.col_to_num(start_col)
       end_col_num = CellRefs.col_to_num(end_col)
 
-      result = [] of Array(String)
+      result = [] of Array(Sheety::Functions::CellValue)
       (start_row..end_row).each do |row|
-        current_row = [] of String
+        current_row = [] of Sheety::Functions::CellValue
         (start_col_num..end_col_num).each do |col|
           col_str = CellRefs.num_to_col(col)
           current_row << fetch_cell(cell_key(sheet, col_str, row))
@@ -100,8 +109,23 @@ module Sheety
       end
     end
 
+    # Excel propagates an error operand through arithmetic: =A1+1 with A1
+    # showing #DIV/0! yields #DIV/0!, not a blank or the other operand.
+    # Every binary/unary helper starts with this check.
+    private def propagate_operand_error(left, right = nil) : Sheety::Functions::ErrorValue?
+      if left.is_a?(Sheety::Functions::ErrorValue)
+        return left
+      elsif right.is_a?(Sheety::Functions::ErrorValue)
+        return right
+      end
+      nil
+    end
+
     # Helper for binary arithmetic operations
     def bin_add(left, right) : String?
+      if error = propagate_operand_error(left, right)
+        return format_result(error)
+      end
       ln = Sheety::Functions.to_float(left)
       rn = Sheety::Functions.to_float(right)
       return unless ln && rn
@@ -109,6 +133,9 @@ module Sheety
     end
 
     def bin_sub(left, right) : String?
+      if error = propagate_operand_error(left, right)
+        return format_result(error)
+      end
       ln = Sheety::Functions.to_float(left)
       rn = Sheety::Functions.to_float(right)
       return unless ln && rn
@@ -116,6 +143,9 @@ module Sheety
     end
 
     def bin_mul(left, right) : String?
+      if error = propagate_operand_error(left, right)
+        return format_result(error)
+      end
       ln = Sheety::Functions.to_float(left)
       rn = Sheety::Functions.to_float(right)
       return unless ln && rn
@@ -123,6 +153,9 @@ module Sheety
     end
 
     def bin_div(left, right) : String?
+      if error = propagate_operand_error(left, right)
+        return format_result(error)
+      end
       ln = Sheety::Functions.to_float(left)
       rn = Sheety::Functions.to_float(right)
       return unless ln && rn
@@ -132,6 +165,9 @@ module Sheety
     end
 
     def bin_pow(left, right) : String?
+      if error = propagate_operand_error(left, right)
+        return format_result(error)
+      end
       ln = Sheety::Functions.to_float(left)
       rn = Sheety::Functions.to_float(right)
       return unless ln && rn
@@ -144,6 +180,27 @@ module Sheety
         # For non-integer exponents, convert to Float and use ** operator
         format_result(BigFloat.new(ln.to_f ** rn.to_f, precision: 64))
       end
+    end
+
+    # Unary minus: =-A1. Excel propagates an error operand untouched and
+    # shows #VALUE! for non-numeric text.
+    def unary_minus(value) : String
+      if value.is_a?(Sheety::Functions::ErrorValue)
+        return format_result(value)
+      end
+      num = Sheety::Functions.to_float(value)
+      return format_result(Sheety::Functions.value) if num.nil?
+      format_result(-num)
+    end
+
+    # Unary percent: =A1%. Same error semantics as unary minus.
+    def unary_percent(value) : String
+      if value.is_a?(Sheety::Functions::ErrorValue)
+        return format_result(value)
+      end
+      num = Sheety::Functions.to_float(value)
+      return format_result(Sheety::Functions.value) if num.nil?
+      format_result(num / 100)
     end
 
     # Initialize multiple cells at once from a hash

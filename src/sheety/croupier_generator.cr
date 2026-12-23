@@ -803,7 +803,7 @@ puts ""
 
         appends = cells.map do |cell, data|
           cell_key = "#{sheet_key_prefix}#{cell}"
-          %(  sheet_#{sheet_var_name}_data << {cell: #{cell.inspect}, formula: #{data["formula"].inspect}, value: fetch_cell(#{cell_key.inspect})})
+          %(  sheet_#{sheet_var_name}_data << {cell: #{cell.inspect}, formula: #{data["formula"].inspect}, value: fetch_cell(#{cell_key.inspect}).to_s})
         end.join("\n")
 
         "  sheet_#{sheet_var_name}_data = [] of NamedTuple(cell: String, formula: String, value: String)
@@ -880,7 +880,7 @@ end
 #{file_setup_code}
 # Set value getter callback to fetch fresh values from Croupier store
 tui.set_value_getter do |sheet, cell_ref|
-  fetch_cell(sheet.empty? ? cell_ref : sheet + "!" + cell_ref)
+  fetch_cell(sheet.empty? ? cell_ref : sheet + "!" + cell_ref).to_s
 end
 
 # Set refresh callback to refresh the grid after updates

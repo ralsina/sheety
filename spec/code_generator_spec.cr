@@ -1395,3 +1395,31 @@ describe Sheety::Functions do
     end
   end
 end
+
+describe Sheety::CodeGenerator do
+  describe "unary operators" do
+    it "emits unary_minus for =-A1 (the parser names it u-)" do
+      ast = Sheety.parse_to_ast("=-A1")
+      code = Sheety::CodeGenerator.new.generate(ast, Sheety::CodeGenerator::Context.new("Sheet1"))
+      code.should contain("unary_minus(fetch_cell(\"Sheet1!A1\"))")
+    end
+
+    it "emits the operand unchanged for unary plus" do
+      ast = Sheety.parse_to_ast("=+A1")
+      code = Sheety::CodeGenerator.new.generate(ast, Sheety::CodeGenerator::Context.new("Sheet1"))
+      code.should eq(%(fetch_cell("Sheet1!A1")))
+    end
+
+    it "emits unary_percent for =50%" do
+      ast = Sheety.parse_to_ast("=50%")
+      code = Sheety::CodeGenerator.new.generate(ast)
+      code.should contain("unary_percent(")
+    end
+
+    it "parameterized shape bodies use the same helpers" do
+      gen = Sheety::CodeGenerator.new
+      ast = Sheety.parse_to_ast("=-A1")
+      gen.generate_parameterized(ast, "Sheet1").should contain("unary_minus(p0)")
+    end
+  end
+end
