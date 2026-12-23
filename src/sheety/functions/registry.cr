@@ -157,7 +157,10 @@ module Sheety
       ErrorValue.new(ExcelError::Na)
     end
 
-    # Helper to extract numeric values from cell values, ignoring errors and non-numeric values
+    # Helper to extract numeric values from cell values. Only real numbers
+    # count: Excel ignores text and booleans inside ranges (SUM over a
+    # range containing the text "5" sums nothing for that cell), unlike
+    # direct scalar arguments which SUM coerces via to_float.
     private def self.extract_numbers(values : Array(CellValue)) : Array(BigFloat)
       result = [] of BigFloat
       values.each do |v|
@@ -166,13 +169,6 @@ module Sheety
           result << v
         when Float64
           result << BigFloat.new(v)
-        when String
-          # Try to convert string to number
-          begin
-            result << BigFloat.new(v)
-          rescue
-            # Skip non-numeric strings
-          end
         end
       end
       result
@@ -187,14 +183,22 @@ module Sheety
     def self.to_string(value : CellValue) : String
       case value
       when String     then value
-      when BigFloat   then value.to_s
-      when Float64    then value.to_s
+      when BigFloat   then whole_or_string(value)
+      when Float64    then whole_or_string(value)
       when Bool       then value ? "TRUE" : "FALSE"
       when ErrorValue then value.to_s
       when Nil        then ""
       else
         ""
       end
+    end
+
+    # Excel shows whole numbers without a decimal part: =5&"x" is "5x",
+    # not "5.0x". BigFloat#to_s always renders "5.0", so normalize here —
+    # this is the single coercion point for number-to-text (concatenation,
+    # CONCAT, LEN, COUNTIF criteria, ...).
+    private def self.whole_or_string(num : BigFloat | Float64) : String
+      num == num.to_i ? num.to_i.to_s : num.to_s
     end
 
     # Helper to convert cell value to BigFloat
@@ -491,12 +495,30 @@ module Sheety
       extract_numbers(values).size.to_f
     end
 
-    # ROUND: Rounds a number to a specified number of digits
+    # ROUND: Rounds a number to a specified number of digits. Excel rounds
+    # halves away from zero (ROUND(2.5,0)=3, ROUND(-2.5,0)=-3); Crystal's
+    # built-in round is half-to-even, hence the explicit helper.
     def self.round(value : CellValue, digits : CellValue = 0.0) : CellValue
       num = to_float(value)
       d = to_float(digits) || BigFloat.new(0)
       return value if num.nil?
-      num.round(d.to_i)
+      excel_round(num, d.to_i)
+    end
+
+    private def self.excel_round(num : BigFloat, digits : Int32) : BigFloat
+      ten = BigFloat.new(10.0, precision: DEFAULT_PRECISION)
+      half = BigFloat.new(0.5, precision: DEFAULT_PRECISION)
+      if digits >= 0
+        factor = ten ** digits # exact: integer power of ten
+        scaled = num * factor
+        rounded = (scaled.abs + half).floor
+        rounded * (scaled < 0 ? -1 : 1) / factor
+      else
+        factor = ten ** (-digits) # exact: integer power of ten
+        scaled = num / factor
+        rounded = (scaled.abs + half).floor
+        rounded * (scaled < 0 ? -1 : 1) * factor
+      end
     end
 
     # ABS: Returns the absolute value of a number
@@ -554,8 +576,9 @@ module Sheety
       if error = first_error([condition])
         return error
       end
-      cond = to_bool(condition)
-      return true_value if cond == true
+      cond = excel_condition(condition)
+      return cond if cond.is_a?(ErrorValue)
+      return true_value if cond
       false_value
     end
 
@@ -578,35 +601,56 @@ module Sheety
       end
     end
 
-    # AND: Returns TRUE if all arguments are TRUE
+    # Excel's logical-condition coercion, used where a condition must be a
+    # real logical: IF/IFS/NOT. Booleans and numbers pass through (0 is
+    # FALSE), a blank cell is FALSE, the text "TRUE"/"FALSE" is accepted,
+    # and any other text is #VALUE! — Excel does not take =IF("abc",...)
+    # as truthy.
+    private def self.excel_condition(value : CellValue) : Bool | ErrorValue
+      return value if value.is_a?(Bool)
+      return false if value.nil?
+      return value != BigFloat.new(0.0, precision: DEFAULT_PRECISION) if value.is_a?(BigFloat)
+      return value != 0.0 if value.is_a?(Float64)
+      if value.is_a?(String)
+        return false if value.empty?
+        lowered = value.downcase
+        return true if lowered == "true"
+        return false if lowered == "false"
+      end
+      Sheety::Functions.value
+    end
+
+    # AND: Returns TRUE if all arguments are TRUE. Like Excel, blank cells
+    # and text inside ranges are ignored: only booleans and numbers are
+    # evaluated. If nothing evaluable remains, Excel gives #VALUE!.
     def self.and(values : Array(CellValue)) : CellValue
       if error = first_error(values)
         return error
       end
-      return false if values.empty?
-      values.all? do |v|
+      logical = values.select { |v| v.is_a?(Bool) || v.is_a?(BigFloat) || v.is_a?(Float64) }
+      return value if logical.empty?
+      logical.all? do |v|
         case v
         when Bool     then v
         when BigFloat then v != BigFloat.new(0.0, precision: DEFAULT_PRECISION)
         when Float64  then v != 0.0
-        when String   then !v.empty?
         else               false
         end
       end
     end
 
-    # OR: Returns TRUE if any argument is TRUE
+    # OR: Returns TRUE if any argument is TRUE. Same blank/text handling as AND.
     def self.or(values : Array(CellValue)) : CellValue
       if error = first_error(values)
         return error
       end
-      return false if values.empty?
-      values.any? do |v|
+      logical = values.select { |v| v.is_a?(Bool) || v.is_a?(BigFloat) || v.is_a?(Float64) }
+      return value if logical.empty?
+      logical.any? do |v|
         case v
         when Bool     then v
         when BigFloat then v != BigFloat.new(0.0, precision: DEFAULT_PRECISION)
         when Float64  then v != 0.0
-        when String   then !v.empty?
         else               false
         end
       end
@@ -617,9 +661,9 @@ module Sheety
       if error = first_error([value])
         return error
       end
-      result = to_bool(value)
-      return false if result.nil?
-      !result
+      cond = excel_condition(value)
+      return cond if cond.is_a?(ErrorValue)
+      !cond
     end
 
     # Text functions
@@ -771,16 +815,26 @@ module Sheety
     # Returns -1 if left < right, 0 if equal, 1 if left > right
     # Callers propagate error operands before reaching here; a comparison
     # that still sees an error (SWITCH) treats them as equal, as before.
+    #
+    # Excel's ordering rules: numbers < text < logicals, cross-type values
+    # are never equal (=1=TRUE is FALSE), and string comparison is
+    # case-insensitive (="a"="A" is TRUE).
     private def self.compare_values(left : CellValue, right : CellValue) : Int32?
       # Handle errors (defensive: SWITCH compares raw values)
       return 0 if left.is_a?(ErrorValue) || right.is_a?(ErrorValue)
 
-      # Normalize numbers: any numeric type (BigFloat or Float64) compares against any other
-      left_num = to_float(left)
-      right_num = to_float(right)
-      if left_num && right_num
-        return left_num <=> right_num
+      case {left, right}
+      when {Bool, Bool}
+        return (left ? 1 : 0) <=> (right ? 1 : 0)
+      when {Bool, _}
+        return 1 # logicals compare greater than numbers and text
+      when {_, Bool}
+        return -1
       end
+
+      left_num = to_float(left) unless left.is_a?(String)
+      right_num = to_float(right) unless right.is_a?(String)
+      return left_num <=> right_num if left_num && right_num
 
       case {left, right}
       when {BigFloat, String}, {Float64, String}
@@ -788,9 +842,7 @@ module Sheety
       when {String, BigFloat}, {String, Float64}
         1
       when {String, String}
-        left <=> right
-      when {Bool, Bool}
-        (left ? 1 : 0) <=> (right ? 1 : 0)
+        left.downcase <=> right.downcase
       else
         0
       end
@@ -942,32 +994,41 @@ module Sheety
 
     # Additional text functions
 
-    # FIND: Returns starting position of one text string within another (case-sensitive)
+    # FIND: Returns starting position of one text string within another (case-sensitive).
+    # Excel's error contract: an empty needle returns start_num, and a
+    # failed match or out-of-range start is #VALUE! (not #NUM!).
     def self.find(find_text : CellValue, within_text : CellValue, start_num : CellValue = 1.0) : CellValue
+      if error = first_error([find_text, within_text, start_num])
+        return error
+      end
       find = to_string(find_text)
       within = to_string(within_text)
       start = to_float(start_num) || 1.0
 
-      return value if find.empty?
-      return num if start < 1 || start > within.size
+      return start.to_f if find.empty?
+      return value if start < 1 || start > within.size
 
       pos = within[(start.to_i - 1)..].index(find)
-      return num if pos.nil?
+      return value if pos.nil?
 
       (pos + start.to_i).to_f
     end
 
-    # SEARCH: Returns position of one text string within another (case-insensitive)
+    # SEARCH: Returns position of one text string within another (case-insensitive).
+    # Same error contract as FIND.
     def self.search(find_text : CellValue, within_text : CellValue, start_num : CellValue = 1.0) : CellValue
+      if error = first_error([find_text, within_text, start_num])
+        return error
+      end
       find = to_string(find_text).downcase
       within = to_string(within_text).downcase
       start = to_float(start_num) || 1.0
 
-      return value if find.empty?
-      return num if start < 1 || start > within.size
+      return start.to_f if find.empty?
+      return value if start < 1 || start > within.size
 
       pos = within[(start.to_i - 1)..].index(find)
-      return num if pos.nil?
+      return value if pos.nil?
 
       (pos + start.to_i).to_f
     end
@@ -1011,7 +1072,7 @@ module Sheety
       when /^0+$/, /^0+\.0+$/
         # Decimal format
         decimal_places = fmt.count('0') - (fmt.index('.') || fmt.size)
-        num.round(decimal_places).to_s
+        excel_round(num, decimal_places).to_s
       when /#,##0/
         # Thousands separator
         num.to_s.reverse.gsub(/(\d{3})(?=\d)/, "\\1,").reverse
@@ -1061,11 +1122,15 @@ module Sheety
       to_string(text1) == to_string(text2)
     end
 
-    # REPT: Repeats text given number of times
+    # REPT: Repeats text given number of times. A non-numeric count is
+    # #VALUE!, not a blank.
     def self.rept(text : CellValue, number_times : CellValue) : CellValue
+      if error = first_error([text, number_times])
+        return error
+      end
       txt = to_string(text)
       num = to_float(number_times)
-      return num if num.nil?
+      return value if num.nil?
       return value if num < 0
 
       txt * num.to_i
@@ -1204,8 +1269,8 @@ module Sheety
         if error = first_error([slice[0]])
           return error
         end
-        condition = to_bool(slice[0])
-        next if condition.nil?
+        condition = excel_condition(slice[0])
+        next if condition.is_a?(ErrorValue)
 
         if condition
           return slice[1]
@@ -1298,7 +1363,14 @@ module Sheety
           false
         end
       else
-        # Simple equality or wildcard match
+        # Simple equality or wildcard match. A numeric criterion ("5")
+        # matches numeric cells by value, not by display text ("5.0").
+        val_num = to_float(value)
+        crit_num = to_float(criterion)
+        if val_num && crit_num && !criterion.includes?('*') && !criterion.includes?('?')
+          return val_num == crit_num
+        end
+
         val_str = to_string(value)
 
         if criterion.includes?('*') || criterion.includes?('?')

@@ -396,10 +396,12 @@ module Sheety
       # Build a hash of only the cells with actual values
       all_cells = Hash(String, String).new
 
-      # Add user-provided values
+      # Add user-provided values. Numbers are stored Excel-style: whole
+      # numbers without a decimal part ("5", not "5.0") — the stored text
+      # is what concatenation and text functions later read back.
       initial_values.each do |key, value|
         value_str = case value
-                    when BigFloat then value.to_s
+                    when BigFloat then value == value.to_i ? value.to_i.to_s : value.to_s
                     when String   then value
                     when Bool     then value.to_s
                     else               ""
